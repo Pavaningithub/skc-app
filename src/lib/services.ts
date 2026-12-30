@@ -64,6 +64,10 @@ export const productsService = {
     const ref = await addDoc(collection(db, COLLECTIONS.PRODUCTS), { ...product, createdAt: now(), updatedAt: now() });
     return ref.id;
   },
+  /** Create a product under a fixed id — used for festival items the storefront looks up by id. */
+  async addWithId(id: string, product: Omit<Product, "id" | "createdAt" | "updatedAt">): Promise<void> {
+    await setDoc(doc(db, COLLECTIONS.PRODUCTS, id), { ...product, createdAt: now(), updatedAt: now() });
+  },
   async update(id: string, data: Partial<Product>): Promise<void> {
     await updateDoc(doc(db, COLLECTIONS.PRODUCTS, id), { ...data, updatedAt: now() });
   },

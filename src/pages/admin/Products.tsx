@@ -6,12 +6,13 @@ import { productsService, ordersService, handlersService } from '../../lib/servi
 import { useRealtimeCollection } from '../../lib/useRealtimeCollection';
 import { formatCurrency } from '../../lib/utils';
 import { UNIT_LABELS } from '../../lib/constants';
+import { SANKRANTI_CATEGORY, SANKRANTI_SEED } from '../../lib/sankranti';
 import type { Product, Order } from '../../lib/types';
 import type { Unit } from '../../lib/constants';
 
 
 
-const CATEGORIES = ['Chutney Powder', 'Masala', 'Health Mix', 'Spices', 'Pickles','Sweets ', 'Other'];
+const CATEGORIES = ['Chutney Powder', 'Masala', 'Health Mix', 'Spices', 'Pickles','Sweets ', SANKRANTI_CATEGORY, 'Other'];
 
 type ProdSort = 'name_asc' | 'price_asc' | 'price_desc' | 'category';
 type ActiveFilter = 'all' | 'active' | 'inactive';
@@ -30,6 +31,54 @@ const emptyForm: Omit<Product, 'id' | 'createdAt' | 'updatedAt'> = {
   hasGarlicOption: false, isNewLaunch: false, newLaunchUntil: '', didYouKnow: '',
   handledBy: 'Sree Lakshmi',
 };
+
+// ─── Sankranti Special: publish / hide all festival items together ───────────
+function SankrantiPanel({ products }: { products: Product[] }) {
+  const [busy, setBusy] = useState(false);
+  const existing = SANKRANTI_SEED.map(s => products.find(p => p.id === s.id));
+  const live = existing.filter(p => p?.isActive).length;
+  const allLive = live === SANKRANTI_SEED.length;
+
+  async function setVisible(show: boolean) {
+    setBusy(true);
+    try {
+      // Existing items keep any price edited since; only missing ones are created.
+      await Promise.all(SANKRANTI_SEED.map(({ id, ...data }, i) => {
+        const current = existing[i];
+        if (!current) return show ? productsService.addWithId(id, data) : Promise.resolve();
+        return current.isActive === show ? Promise.resolve() : productsService.update(id, { isActive: show });
+      }));
+      toast.success(show ? 'Sankranti Special is live on the store' : 'Sankranti Special hidden from the store');
+    } catch (err) {
+      console.error('Failed to update Sankranti products:', err);
+      toast.error('Could not update the Sankranti products. Please try again.');
+    } finally { setBusy(false); }
+  }
+
+  return (
+    <div className="bg-white border border-orange-200 rounded-xl p-4 flex flex-wrap items-center gap-3">
+      <div className="flex-1 min-w-48">
+        <p className="font-semibold text-gray-800 text-sm">🌾 Sankranti Special</p>
+        <p className="text-xs text-gray-500 mt-0.5">
+          {live === 0 ? 'Not on the store. Publish to show Yellu Bella, Sakkare Acchu and the combo at the top.'
+            : `${live} of ${SANKRANTI_SEED.length} items live at the top of the store.`}
+        </p>
+      </div>
+      {!allLive && (
+        <button onClick={() => setVisible(true)} disabled={busy}
+          className="bg-orange-500 hover:bg-orange-600 text-white px-4 py-2 rounded-xl text-sm font-semibold disabled:opacity-50">
+          {busy ? 'Saving…' : 'Publish to store'}
+        </button>
+      )}
+      {live > 0 && (
+        <button onClick={() => setVisible(false)} disabled={busy}
+          className="border border-gray-200 text-gray-600 px-4 py-2 rounded-xl text-sm font-semibold disabled:opacity-50">
+          Hide from store
+        </button>
+      )}
+    </div>
+  );
+}
 
 export default function Products() {
   const [products, loading] = useRealtimeCollection(productsService.subscribe.bind(productsService));
@@ -150,6 +199,8 @@ export default function Products() {
           <Plus className="w-4 h-4" /> Add Product
         </button>
       </div>
+
+      {!loading && <SankrantiPanel products={products} />}
 
       {/* Price Insights Panel */}
       <PriceInsightsPanel products={products} />

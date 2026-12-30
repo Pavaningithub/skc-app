@@ -13,9 +13,17 @@ import { useReferralConfig } from '../../lib/useReferralConfig';
 import { useSubscriptionConfig } from '../../lib/useSubscriptionConfig';
 import { useFeatureFlags } from '../../lib/useFeatureFlags';
 import { APP_CONFIG } from '../../config';
+import SankrantiSection from '../../components/SankrantiSection';
+import { gramsInCart, isCombo, isSankranti, packInfo, setGramsInCart, formatGrams, type SankrantiGroup } from '../../lib/sankranti';
 import type { Product, Feedback, OrderItem, LoadingFact } from '../../lib/types';
 
 interface CartItem extends OrderItem {}
+
+/** How much one tap of +/− in the cart changes a line. Combos step by 1 above their minimum. */
+function cartStep(item: CartItem): number {
+  if (isCombo(item.productId)) return 1;
+  return item.minOrderQty ?? (item.unit === 'piece' ? 1 : 250);
+}
 
 export default function StoreFront() {
   const navigate = useNavigate();
@@ -151,10 +159,12 @@ export default function StoreFront() {
     } catch { /* stats are non-critical, fail silently */ }
   }
 
-  const categories = ['All', ...Array.from(new Set(products.map(p => p.category)))];
+  const categories = ['All', ...Array.from(new Set(products.filter(p => !isSankranti(p)).map(p => p.category)))];
 
   const filtered = products
     .filter(p => activeCategory === 'All' || p.category === activeCategory)
+    // Sankranti items have their own section on top; list them here only when searched for
+    .filter(p => !isSankranti(p) || !!searchQuery.trim())
 
     .filter(p => {
       if (!searchQuery.trim()) return true;
@@ -171,7 +181,14 @@ export default function StoreFront() {
       return (a.sortOrder ?? 999) - (b.sortOrder ?? 999);
     });
 
+  function addSankrantiWeight(group: SankrantiGroup, grams: number) {
+    setCart(prev => setGramsInCart(prev, products, group, gramsInCart(prev, group) + grams));
+    toast.success(`${formatGrams(grams)} added!`, { duration: 1200, icon: '🛒' });
+  }
+
   function addToCart(product: Product, qty: number, note?: string) {
+    const pack = packInfo(product.id);
+    if (pack) return addSankrantiWeight(pack.group, pack.grams * qty);
     // Compute the true step/minimum the same way ProductCard does
     const qtyStep = product.unit === 'piece' ? 1 : product.unit === 'kg' ? 0.25 : product.minOrderQty || 250;
     const rawMin  = product.minOrderQty && product.minOrderQty > 0 ? product.minOrderQty : qtyStep;
@@ -198,8 +215,18 @@ export default function StoreFront() {
   }
 
   function updateCartItem(idx: number, qty: number) {
+    const current = cart[idx];
+    if (current && isCombo(current.productId) && qty > 0 && qty < (current.minOrderQty ?? 1)) {
+      toast(`Minimum order is ${current.minOrderQty} packs. Use the bin to remove it.`);
+      return;
+    }
     setCart(p => {
       const item = p[idx];
+      const pack = item && packInfo(item.productId);
+      if (pack) {
+        const grams = gramsInCart(p, pack.group) + (qty - item.quantity) * pack.grams;
+        return setGramsInCart(p, products, pack.group, grams);
+      }
       const step = item?.minOrderQty ?? (item?.unit === 'piece' ? 1 : 250);
       const min  = step; // minimum = one step
       if (qty < min) return p.filter((_, i) => i !== idx); // remove if below minimum
@@ -210,7 +237,8 @@ export default function StoreFront() {
     });
   }
 
-  const cartTotal = cart.reduce((s, i) => s + i.totalPrice, 0);
+  // Rounded the same way as the server's subtotal (functions/src/storefront/place.ts)
+  const cartTotal = Math.round(cart.reduce((s, i) => s + i.totalPrice, 0));
   const cartCount = cart.length;
   const hasOnDemand = cart.some(i => i.isOnDemand);
 
@@ -232,7 +260,7 @@ export default function StoreFront() {
 
   // Products eligible for sampling: any active product EXCEPT occasion-only (Sweets category) and made-fresh (isOnDemand)
   const sampleEligible = products.filter(p =>
-    p.category !== 'Sweets' && !p.isOnDemand
+    p.category !== 'Sweets' && !p.isOnDemand && !isSankranti(p)
   );
 
   function toggleSample(product: Product) {
@@ -613,6 +641,9 @@ export default function StoreFront() {
           </div>
         </div>
       )}
+
+      {/* ── Sankranti Special — shown while its products are active ───────── */}
+      <SankrantiSection products={products} onAddWeight={addSankrantiWeight} onAddCombo={addToCart} />
 
       {/* ── Festival Special: Holige Banner ─────────────────────────────── */}
       {featureFlags.holigeBanner && siteStats && siteStats.holige > 0 && (
@@ -1012,7 +1043,7 @@ export default function StoreFront() {
               {cart.map((item, i) => (
                 <div key={i} className="flex items-start gap-3 bg-gray-50 rounded-2xl p-3">
                   <div className="flex-1 min-w-0">
-                    <p className="text-sm font-semibold text-gray-800 truncate">{item.productName}</p>
+                    <p className="text-sm font-semibold text-gray-800">{item.productName}</p>
                     {item.isOnDemand && (
                       <span className="text-xs font-medium" style={{ color: '#f59e0b' }}>🔥 Made Fresh on Order</span>
                     )}
@@ -1026,14 +1057,14 @@ export default function StoreFront() {
                   <div className="flex flex-col items-end gap-2">
                     <p className="text-sm font-bold" style={{ color: '#c8821a' }}>₹{item.totalPrice.toFixed(0)}</p>
                     <div className="flex items-center gap-1.5">
-                      <button onClick={() => updateCartItem(i, item.quantity - (item.minOrderQty ?? (item.unit === 'piece' ? 1 : 250)))}
+                      <button onClick={() => updateCartItem(i, item.quantity - cartStep(item))}
                         className="w-7 h-7 rounded-lg border flex items-center justify-center bg-white" style={{ borderColor: '#e0e0e0' }}>
                         <Minus className="w-3 h-3 text-gray-600" />
                       </button>
                       <span className="text-sm font-medium w-12 text-center">
                         {item.quantity}{item.unit === 'piece' ? '' : 'g'}
                       </span>
-                      <button onClick={() => updateCartItem(i, item.quantity + (item.minOrderQty ?? (item.unit === 'piece' ? 1 : 250)))}
+                      <button onClick={() => updateCartItem(i, item.quantity + cartStep(item))}
                         className="w-7 h-7 rounded-lg border flex items-center justify-center bg-white" style={{ borderColor: '#e0e0e0' }}>
                         <Plus className="w-3 h-3 text-gray-600" />
                       </button>
@@ -2114,7 +2145,7 @@ function OrderFormModal({
               {cart.map((item, i) => (
                 <div key={i} className={`flex justify-between items-center px-4 py-2.5 text-sm ${i > 0 ? 'border-t' : ''}`}
                   style={{ borderColor: '#f9e8d8' }}>
-                  <span className="text-gray-700 flex-1 truncate mr-2">
+                  <span className="text-gray-700 flex-1 mr-2">
                     {item.productName}
                     <span className="text-gray-400 ml-1 text-xs">
                       ×{item.quantity}{item.unit !== 'piece' ? 'g' : ''}
